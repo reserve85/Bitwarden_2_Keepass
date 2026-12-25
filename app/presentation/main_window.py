@@ -14,14 +14,15 @@ import threading
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from PyQt6.QtCore import QObject, Qt, QTimer, pyqtSignal
+from PyQt6.QtCore import QObject, pyqtSignal
 from PyQt6.QtWidgets import (
     QApplication,
     QMainWindow,
     QMessageBox,
-    QProgressDialog,
     QStackedWidget,
 )
+
+from github_updater.qt import AutoUpdater  # isort: skip - uses the Qt binding imported above
 
 from app._version import __version__
 from app.application.use_cases.export import export_filename
@@ -34,12 +35,7 @@ from app.presentation.dialogs.twofactor_dialog import TwoFactorDialog
 from app.presentation.pages.log_page import LogPage
 from app.presentation.pages.main_page import MainPage
 from app.presentation.pages.settings_page import SettingsPage
-from app.presentation.workers import (
-    ExportWorker,
-    LoginWorker,
-    UpdateCheckWorker,
-    UpdateDownloadWorker,
-)
+from app.presentation.workers import ExportWorker, LoginWorker
 
 if TYPE_CHECKING:
     from PyQt6.QtGui import QCloseEvent
@@ -133,12 +129,8 @@ class MainWindow(QMainWindow):
         self._services = services
         self._login_worker: LoginWorker | None = None
         self._export_worker: ExportWorker | None = None
-        self._update_check_worker: UpdateCheckWorker | None = None
-        self._update_download_worker: UpdateDownloadWorker | None = None
-        self._update_dialog: QProgressDialog | None = None
         self._export_session: str | None = None
         self._export_settings: dict[str, Any] = {}
-        self._manual_update_check = False
         self._closing = False
 
         self.setWindowTitle(f"Bitwarden 2 KeePass v{__version__}")
@@ -169,7 +161,7 @@ class MainWindow(QMainWindow):
         start_action.triggered.connect(lambda: self._show_page(0))
         settings_action.triggered.connect(lambda: self._show_page(1))
         log_action.triggered.connect(lambda: self._show_page(2))
-        update_action.triggered.connect(lambda: self.start_update_check(manual=True))
+        update_action.triggered.connect(self._check_for_updates)
 
         self.main_page.start_button.clicked.connect(self.start_export)
         self.settings_page.save_requested.connect(self._on_settings_save)
@@ -188,6 +180,8 @@ class MainWindow(QMainWindow):
             for line in history():
                 self.log_page.panel.add_line(line)
         services.logger.install_gui_handler(self._log_bridge.emit_line)
+
+        self.updater = self._create_updater()
 
     # -- navigation / status ---------------------------------------------------
     def _show_page(self, index: int) -> None:
@@ -231,131 +225,30 @@ class MainWindow(QMainWindow):
         # folder) so the form always shows exactly what was persisted.
         self.settings_page.populate(saved)
 
-    # -- update flow --------------------------------------------------------------
-    def trigger_startup_update_check(self) -> None:
-        """Deferred startup check (privacy opt-out via update.check_at_startup)."""
+    # -- updates ------------------------------------------------------------------
+    def _create_updater(self) -> AutoUpdater:
+        """Unattended updates: check, download, install and restart."""
+        updater = AutoUpdater(self._services.update_service, self, is_busy=self._is_busy)
+        updater.status_changed.connect(self.statusBar().showMessage)
+        updater.logged.connect(self._log)
+        return updater
+
+    def start_updater(self) -> None:
+        """Start the updater (privacy opt-out via update.check_at_startup)."""
         settings = self._services.settings_use_case.get_all()
-        if not bool(settings.get("update.check_at_startup", True)):
-            return
-        # Delay source is the composition root (single definition, see main.py).
-        delay_ms = int(getattr(self._services, "update_check_delay_ms", 2000))
-        QTimer.singleShot(delay_ms, self.start_update_check)
+        self.updater.start(check=bool(settings.get("update.check_at_startup", True)))
 
-    def start_update_check(self, *, manual: bool = False) -> None:
-        """Check for a newer release; *manual* checks always report their outcome."""
-        if self._update_check_worker is not None or self._update_download_worker is not None:
-            return
-        self._manual_update_check = manual
-        worker = UpdateCheckWorker(self._services.check_updates_use_case, self)
-        worker.finished_result.connect(self._on_update_check_result)
-        worker.failed.connect(self._on_update_check_failed)
-        self._update_check_worker = worker
-        if manual:
-            self.statusBar().showMessage("Checking for updates...")
-        worker.start()
+    def _check_for_updates(self) -> None:
+        self.updater.check_now()
 
-    def _on_update_check_result(self, result: dict) -> None:
-        self._update_check_worker = None
-        self.statusBar().clearMessage()
-        if not result.get("has_update"):
-            self.statusBar().showMessage("No update available.", 5000)
-            if self._manual_update_check:
-                QMessageBox.information(
-                    self,
-                    "Check for Updates",
-                    f"You are running the latest version (v{__version__}).",
-                )
-            return
-        if self._export_in_progress():
-            # Never interrupt a running export with an update prompt.
-            self.statusBar().showMessage(
-                "An update is available - check again after the export.",
-                8000,
-            )
-            return
-        answer = QMessageBox.question(
-            self,
-            "Update available",
-            f"Update available (v{result.get('latest_version')}).\nDownload and install now?",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-        )
-        if answer == QMessageBox.StandardButton.Yes:
-            self._start_update_download(str(result.get("download_url") or ""))
-
-    def _on_update_check_failed(self, message: str) -> None:
-        self._update_check_worker = None
-        self.statusBar().clearMessage()
-        self._log(f"Update check failed: {message}", LogLevel.WARNING)
-        if self._manual_update_check:
-            ErrorDialog(message, title="Update check failed", parent=self).exec()
-
-    def _start_update_download(self, url: str) -> None:
-        if not url:
-            ErrorDialog("The release does not provide a download URL.", parent=self).exec()
-            return
-        if self._export_in_progress():
-            ErrorDialog("Please wait until the running export has finished.", parent=self).exec()
-            return
-        dialog = QProgressDialog("Downloading update...", None, 0, 100, self)
-        dialog.setWindowTitle("Update")
-        dialog.setWindowModality(Qt.WindowModality.WindowModal)
-        # The dialog is closed explicitly once the update is applied or failed;
-        # auto-reset would blank the bar as soon as the download hits 100 %.
-        dialog.setAutoClose(False)
-        dialog.setAutoReset(False)
-        dialog.setMinimumDuration(0)
-        dialog.setValue(0)
-        self._update_dialog = dialog
-
-        worker = UpdateDownloadWorker(
-            self._services.apply_update_use_case,
-            url,
-            parent=self,
-        )
-        worker.progress.connect(dialog.setValue)
-        worker.finished_result.connect(self._on_update_applied)
-        worker.failed.connect(self._on_update_failed)
-        self._update_download_worker = worker
-        worker.start()
-
-    def _close_update_dialog(self) -> None:
-        if self._update_dialog is not None:
-            self._update_dialog.close()
-            self._update_dialog = None
-
-    def _on_update_applied(self, _applied: bool) -> None:  # noqa: FBT001 - bool arrives from the signal
-        self._update_download_worker = None
-        self._close_update_dialog()
-        self._log("Update staged - closing so the new version can be swapped in.")
-        if self._closing:
-            self._finish_closing()
-            return
-        QMessageBox.information(
-            self,
-            "Update installed",
-            "The update was downloaded and verified.\n\n"
-            "The app closes now so the new version can be put in place. "
-            "Please start it again in a few seconds.",
-        )
-        # A normal shutdown (not os._exit): the bw data folder is wiped and the
-        # lock released; the detached helper swaps the exe once we are gone.
-        self._closing = True
-        self.close()
-        QApplication.quit()
-
-    def _on_update_failed(self, message: str) -> None:
-        self._update_download_worker = None
-        self._close_update_dialog()
-        self._log(f"Update failed: {message}", LogLevel.ERROR)
-        if self._closing:
-            self._finish_closing()
-            return
-        ErrorDialog(message, title="Update failed", parent=self).exec()
+    def _is_busy(self) -> bool:
+        """True while a restart would interrupt an export or discard settings."""
+        return self._export_in_progress() or self._stack.currentWidget() is self.settings_page
 
     # -- export flow ---------------------------------------------------------------
     def start_export(self) -> None:
         """Validate settings -> ask passwords -> LoginWorker -> ExportWorker."""
-        if self._export_in_progress() or self._update_download_worker is not None:
+        if self._export_in_progress():
             return
         settings = self._services.settings_use_case.get_all()
         url = str(settings.get("bitwarden.url") or "").strip()
@@ -618,12 +511,7 @@ class MainWindow(QMainWindow):
     # -- shutdown --------------------------------------------------------------------
     def _finish_closing(self) -> None:
         """Quit once a close was requested and no worker is running any more."""
-        if (
-            self._closing
-            and self._login_worker is None
-            and self._export_worker is None
-            and self._update_download_worker is None
-        ):
+        if self._closing and self._login_worker is None and self._export_worker is None:
             self.close()
             QApplication.quit()
 
@@ -635,8 +523,6 @@ class MainWindow(QMainWindow):
         quits as soon as the worker has returned and the session is closed.
         """
         working = self._login_worker is not None or self._export_worker is not None
-        if self._update_download_worker is not None:
-            working = True
         if not working:
             self._close_session()
             super().closeEvent(event)

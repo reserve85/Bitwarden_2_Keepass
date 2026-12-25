@@ -5,7 +5,7 @@ PyQt6==6.11.0
 pykeepass==4.1.0.post1
 PyYAML==6.0.2
 lxml==6.1.3
-# github-updater is pinned to the full 40-hex commit SHA of tag v1.2.2
+# github-updater is pinned to the full 40-hex commit SHA of tag v1.3.0
 # (tags can be force-moved; supply-chain hardening). CI fails when a "@v..."
 # tag ref is present instead of a SHA.
-github-updater @ git+https://github.com/reserve85/github_updater.git@5c26718150e676a4f4cf75f15b60f03db7ea96b1
+github-updater @ git+https://github.com/reserve85/github_updater.git@3a00006fdd568440462e584b938af0a930b293f8

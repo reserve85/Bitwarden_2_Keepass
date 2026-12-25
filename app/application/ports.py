@@ -116,19 +116,3 @@ class SettingsPort(Protocol):
         ...
 
     def to_dict(self) -> dict: ...
-
-
-class UpdatePort(Protocol):
-    """Self-update pipeline (implemented by ``GithubUpdateAdapter``)."""
-
-    def check(self) -> dict: ...
-
-    def download(
-        self,
-        url: str,
-        progress_callback: Callable[[int, int], None] | None = None,
-    ) -> str: ...
-
-    def apply(self, downloaded: Path) -> bool: ...
-
-    def clean_old_files(self) -> None: ...

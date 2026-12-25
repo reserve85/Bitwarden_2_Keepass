@@ -80,8 +80,12 @@ either.
   release as published by `reserve85`.
 - `github-updater` is pinned to a full 40-hex commit SHA in `requirements.txt`
   (tags can be force-moved).
-- When a release's notes publish a sha256 for the asset, `ApplyUpdateUseCase`
-  verifies the downloaded file against it **before** the exe is replaced. If no
+- Updates are installed **without asking**: the app checks at startup and every
+  4 hours, installs a verified release and restarts itself, but never during an
+  export. "Install updates automatically" in the settings turns this off.
+- When a release's notes publish a sha256 for the asset, `github-updater`
+  verifies the downloaded file against it (and against the checksum GitHub
+  reports) **before** the exe is replaced. If no
   sha256 is published, the update is **refused**. This protects against a
   corrupted or truncated download. It does **not** protect against a
   compromised GitHub account or release: the hash and the EXE come from the

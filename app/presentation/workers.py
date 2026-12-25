@@ -45,10 +45,6 @@ if TYPE_CHECKING:
 
     from app.application.use_cases.auth import BwLoginUseCase
     from app.application.use_cases.export import ExportVaultUseCase
-    from app.application.use_cases.updates import (
-        ApplyUpdateUseCase,
-        CheckForUpdatesUseCase,
-    )
 
 #: How long the worker waits for the user to type the 2FA code.
 _TWO_FACTOR_TIMEOUT_SECONDS = 300
@@ -183,49 +179,3 @@ class ExportWorker(QThread):
         finally:
             wipe(self._master_password)
             self._request = None
-
-
-class UpdateCheckWorker(QThread):
-    """Checks GitHub for a newer release in the background."""
-
-    finished_result = pyqtSignal(object)  # dict (as_dict bridge)
-    failed = pyqtSignal(str)
-
-    def __init__(self, use_case: CheckForUpdatesUseCase, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        self._use_case = use_case
-
-    def run(self) -> None:
-        try:
-            self.finished_result.emit(self._use_case.run())
-        except Exception as exc:
-            self.failed.emit(redact_secrets(str(exc)))
-
-
-class UpdateDownloadWorker(QThread):
-    """Downloads (sha256-gated) and applies the update; reports progress."""
-
-    progress = pyqtSignal(int)  # percent 0..100
-    finished_result = pyqtSignal(bool)
-    failed = pyqtSignal(str)
-
-    def __init__(
-        self,
-        use_case: ApplyUpdateUseCase,
-        url: str,
-        parent: QWidget | None = None,
-    ) -> None:
-        super().__init__(parent)
-        self._use_case = use_case
-        self._url = url
-
-    def _report(self, downloaded: int, total: int) -> None:
-        if total > 0:
-            self.progress.emit(max(0, min(100, downloaded * 100 // total)))
-
-    def run(self) -> None:
-        try:
-            applied = self._use_case.run(self._url, self._report)
-            self.finished_result.emit(applied)
-        except Exception as exc:
-            self.failed.emit(redact_secrets(str(exc)))

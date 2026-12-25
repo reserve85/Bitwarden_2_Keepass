@@ -26,9 +26,6 @@ if TYPE_CHECKING:
     from app.main import Services
     from tests.fakes import RecordingLogger
 
-#: The composition root's single source for the delayed startup update check.
-_EXPECTED_UPDATE_DELAY_MS = 2000
-
 
 def _build_services(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Services:
     """Isolated services: all app-owned paths land under a temp dir."""
@@ -52,10 +49,8 @@ def test_build_services_wires_the_full_service_graph(
     assert services.logger is not None
     assert services.bw_cli is not None
     assert services.login_use_case is not None
-    assert services.check_updates_use_case is not None
-    assert services.apply_update_use_case is not None
+    assert services.update_service is not None
     assert services.export_use_case is None
-    assert services.update_check_delay_ms == _EXPECTED_UPDATE_DELAY_MS
     # The PATH-hijack warning must ride the services seam (presentation never
     # imports infrastructure).
     assert callable(services.bw_warning)

@@ -1,6 +1,6 @@
 # ruff: noqa: SLF001, ANN401 - GUI tests drive private members and untyped Qt doubles
 
-"""GUI regressions (offscreen): prompts, dialogs, shutdown and the update flow."""
+"""GUI regressions (offscreen): prompts, dialogs and shutdown."""
 
 from __future__ import annotations
 
@@ -24,6 +24,7 @@ from app.domain.entities import (
     ExportRequest,
     ExportResult,
 )
+from app.infrastructure.updating.update_service import UpdateService
 from app.presentation.dialogs.twofactor_dialog import TwoFactorDialog
 from app.presentation.main_window import MainWindow, _OverwritePrompt
 from app.presentation.pages.main_page import MainPage
@@ -58,8 +59,7 @@ class _Services:
         self.bw_warning = lambda _resolved_path: None
         self.login_use_case = object()
         self.export_use_case = object()
-        self.check_updates_use_case = object()
-        self.apply_update_use_case = object()
+        self.update_service = UpdateService()
 
 
 def _pump(qapp: QApplication, condition: Any, seconds: float = 5.0) -> None:
@@ -413,89 +413,3 @@ def test_close_when_idle_is_accepted(tmp_path: Path) -> None:
     window.closeEvent(event)
 
     assert event.isAccepted() is True
-
-
-# -- update flow -------------------------------------------------------------------
-
-
-class _Check:
-    def __init__(self, result: dict | None = None, error: str = "") -> None:
-        self._result = result
-        self._error = error
-
-    def run(self) -> dict:
-        if self._error:
-            raise RuntimeError(self._error)
-        return self._result or {"has_update": False}
-
-
-def _run_check(qapp: QApplication, window: MainWindow, *, manual: bool) -> None:
-    window.start_update_check(manual=manual)
-    worker = window._update_check_worker
-    assert worker is not None
-    assert worker.wait(5000)
-    _pump(qapp, lambda: window._update_check_worker is None)
-
-
-def test_manual_update_check_reports_failure(
-    qapp: QApplication,
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    """Regression: an offline check claimed "No update available"."""
-    shown = _patch_boxes(monkeypatch)
-    services = _Services(tmp_path)
-    services.check_updates_use_case = _Check(error="Could not check for updates: offline")
-    window = MainWindow(services)
-
-    _run_check(qapp, window, manual=True)
-
-    assert any(text.startswith("error:Update check failed") and "offline" in text for text in shown)
-
-
-def test_startup_update_check_failure_stays_quiet(
-    qapp: QApplication,
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    shown = _patch_boxes(monkeypatch)
-    services = _Services(tmp_path)
-    services.check_updates_use_case = _Check(error="offline")
-    window = MainWindow(services)
-
-    _run_check(qapp, window, manual=False)
-
-    assert shown == []
-    assert any("Update check failed" in message for message in services.logger.messages)
-
-
-def test_manual_update_check_confirms_latest_version(
-    qapp: QApplication,
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    shown = _patch_boxes(monkeypatch)
-    services = _Services(tmp_path)
-    services.check_updates_use_case = _Check()
-    window = MainWindow(services)
-
-    _run_check(qapp, window, manual=True)
-
-    assert any("latest version" in text for text in shown)
-
-
-def test_update_prompt_is_suppressed_while_an_export_runs(
-    qapp: QApplication,
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    shown = _patch_boxes(monkeypatch)
-    services = _Services(tmp_path)
-    services.check_updates_use_case = _Check({"has_update": True, "latest_version": "9.9.9"})
-    window = MainWindow(services)
-    window._export_session = "session-1"  # an export is in progress
-
-    _run_check(qapp, window, manual=False)
-
-    assert shown == []
-    window._export_session = None

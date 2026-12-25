@@ -80,7 +80,7 @@ class SettingsPage(QWidget):
         form.addRow(self._delete_after_copy)
 
         self._check_at_startup = QCheckBox(
-            "Check for updates at startup",
+            "Install updates automatically",
             self,
         )
         form.addRow(self._check_at_startup)

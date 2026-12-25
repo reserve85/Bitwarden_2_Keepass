@@ -5,10 +5,9 @@
 from __future__ import annotations
 
 import time
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 import pytest
-from PyQt6.QtCore import QTimer
 
 from app._version import __version__
 from app.application.use_cases.settings import SettingsUseCase
@@ -20,6 +19,7 @@ from app.domain.entities import (
     LogCategory,
     LogLevel,
 )
+from app.infrastructure.updating.update_service import UpdateService
 from app.presentation.main_window import MainWindow
 from tests.fakes import FakeBwCli, FakeSettings, RecordingLogger
 
@@ -54,9 +54,7 @@ class _FakeServices:
         self.bw_warning = lambda _resolved_path: None
         self.login_use_case = object()
         self.export_use_case = object()
-        self.check_updates_use_case = object()
-        self.apply_update_use_case = object()
-        self.update_adapter = object()
+        self.update_service = UpdateService()
 
 
 @pytest.mark.offscreen
@@ -121,40 +119,42 @@ class TestMainWindow:
         assert "http" in window.settings_page._status.text()
         assert services.settings.updated_keys == []
 
-    def test_startup_update_check_skipped_when_disabled(
+    @pytest.mark.parametrize("enabled", [True, False])
+    def test_startup_check_respects_the_privacy_setting(
         self,
         monkeypatch: pytest.MonkeyPatch,
+        enabled: bool,  # noqa: FBT001 - pytest parameter
     ) -> None:
         services = _FakeServices()
-        services.settings.set("update.check_at_startup", value=False)
+        services.settings.set("update.check_at_startup", value=enabled)
         window = MainWindow(services)
-        calls: list[tuple[int, Any]] = []
-        monkeypatch.setattr(
-            QTimer,
-            "singleShot",
-            staticmethod(lambda ms, callback: calls.append((ms, callback))),
-        )
+        started: list[bool] = []
+        monkeypatch.setattr(window.updater, "start", lambda *, check: started.append(check))
 
-        window.trigger_startup_update_check()
+        window.start_updater()
 
-        assert calls == []
+        assert started == [enabled]
 
-    def test_startup_update_check_scheduled_when_enabled(
-        self,
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
+    def test_export_and_settings_block_an_update_restart(self) -> None:
+        window = MainWindow(_FakeServices())
+        assert window._is_busy() is False
+
+        window._export_session = "session-1"
+        assert window._is_busy() is True
+        window._export_session = None
+
+        window._show_page(_PAGE_SETTINGS)
+        assert window._is_busy() is True
+
+    def test_updater_reports_to_status_bar_and_log(self) -> None:
         services = _FakeServices()
         window = MainWindow(services)
-        scheduled: list[int] = []
-        monkeypatch.setattr(
-            QTimer,
-            "singleShot",
-            staticmethod(lambda ms, _callback: scheduled.append(ms)),
-        )
 
-        window.trigger_startup_update_check()
+        window.updater.status_changed.emit("Downloading update v9.9.9... 5%")
+        window.updater.logged.emit("Updated to v9.9.9")
 
-        assert scheduled == [2000]
+        assert window.statusBar().currentMessage() == "Downloading update v9.9.9... 5%"
+        assert any("Updated to v9.9.9" in message for message in services.logger.messages)
 
     def test_export_guard_jumps_to_settings_when_incomplete(
         self,

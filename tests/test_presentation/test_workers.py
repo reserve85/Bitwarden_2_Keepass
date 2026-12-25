@@ -13,12 +13,9 @@ from app.domain.entities import ExportRequest
 from app.presentation.workers import (
     ExportWorker,
     LoginWorker,
-    UpdateCheckWorker,
-    UpdateDownloadWorker,
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
     from pathlib import Path
 
     from PyQt6.QtWidgets import QApplication
@@ -163,45 +160,3 @@ class TestExportWorker:
 
         assert errors
         assert "request" in errors[0]
-
-
-@pytest.mark.offscreen
-class TestUpdateWorkers:
-    def test_update_check_worker_delivers_result(self, qapp: QApplication) -> None:
-        class FakeCheck:
-            def run(self) -> dict:
-                return {"has_update": False}
-
-        worker = UpdateCheckWorker(FakeCheck())  # type: ignore[arg-type]
-        results: list[dict] = []
-        worker.finished_result.connect(results.append)
-
-        worker.start()
-        assert worker.wait(10_000)
-        qapp.processEvents()
-
-        assert results == [{"has_update": False}]
-
-    def test_update_download_worker_delivers_result(self, qapp: QApplication) -> None:
-        class FakeApply:
-            def run(
-                self,
-                _url: str,
-                progress_callback: Callable[[int, int], None],
-            ) -> bool:
-                progress_callback(0, 0)  # unknown size: no sample
-                progress_callback(4096, 8192)
-                return True
-
-        worker = UpdateDownloadWorker(FakeApply(), "https://example.com/x.zip")  # type: ignore[arg-type]
-        progress: list[int] = []
-        results: list[bool] = []
-        worker.progress.connect(progress.append)
-        worker.finished_result.connect(results.append)
-
-        worker.start()
-        assert worker.wait(10_000)
-        qapp.processEvents()
-
-        assert results == [True]
-        assert progress == [50]  # percent - never raw byte counts

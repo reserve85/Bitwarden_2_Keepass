@@ -1,8 +1,8 @@
 """Composition root - paths -> settings -> logger -> use cases -> MainWindow.
 
 Mirrors the reference ``main.py``: single-instance guard via ``QLockFile``,
-custom ``excepthook`` into the in-memory logger, startup update check after
-``_UPDATE_CHECK_DELAY_MS``. The services object is duck-typed - the window
+custom ``excepthook`` into the in-memory logger, unattended updates via the
+shared ``github_updater`` package. The services object is duck-typed - the window
 reads the exact attributes it needs.
 
 # reference pattern
@@ -29,10 +29,6 @@ from app._version import __version__
 from app.application.use_cases.auth import BwLoginUseCase
 from app.application.use_cases.export import ExportVaultUseCase
 from app.application.use_cases.settings import SettingsUseCase
-from app.application.use_cases.updates import (
-    ApplyUpdateUseCase,
-    CheckForUpdatesUseCase,
-)
 from app.domain.entities import LogCategory, LogLevel
 from app.infrastructure.bw.bw_cli import BwCli, BwClient, user_writable_warning
 from app.infrastructure.config.config_repository import YamlAppSettings
@@ -41,15 +37,13 @@ from app.infrastructure.logging.app_logger import AppLogger
 from app.infrastructure.output.output_handler import OutputHandler
 from app.infrastructure.paths import bw_data_dir, config_file, lock_file, resource_path
 from app.infrastructure.secure import redact_secrets
-from app.infrastructure.updating.update_adapter import GithubUpdateAdapter
+from app.infrastructure.updating.update_service import UpdateService
 from app.presentation.main_window import MainWindow
 
 if TYPE_CHECKING:
     from collections.abc import Callable
 
     from app.application.ports import BwDataPort
-
-_UPDATE_CHECK_DELAY_MS = 2000
 
 
 class Services(SimpleNamespace):
@@ -73,8 +67,6 @@ def build_services() -> Services:
     output = OutputHandler()  # overwrite prompt is wired once the window exists
     kdbx_writer = KdbxWriter()
 
-    update_adapter = GithubUpdateAdapter(current_version=__version__)
-
     return Services(
         logger=logger,
         settings_use_case=settings_use_case,
@@ -85,10 +77,7 @@ def build_services() -> Services:
         bw_warning=user_writable_warning,
         login_use_case=login_use_case,
         export_use_case=None,  # filled by _wire_export_use_case (needs the window)
-        check_updates_use_case=CheckForUpdatesUseCase(update_adapter, logger),
-        apply_update_use_case=ApplyUpdateUseCase(update_adapter, logger),
-        clean_old_files=update_adapter.clean_old_files,
-        update_check_delay_ms=_UPDATE_CHECK_DELAY_MS,
+        update_service=UpdateService(),
         output=output,
         kdbx_writer=kdbx_writer,
         bw_data_dir=data_folder,
@@ -158,17 +147,6 @@ def main() -> int:
         services = build_services()
         _install_excepthook(services.logger)
 
-        # Restore a broken ``.old`` state left by an interrupted self-update
-        # (best-effort like the update pipeline itself; never blocks startup).
-        try:
-            services.clean_old_files()
-        except Exception as exc:
-            services.logger.log(
-                LogCategory.UPDATE,
-                LogLevel.WARNING,
-                f"Could not clean old update files: {redact_secrets(str(exc))}",
-            )
-
         window = MainWindow(services)
         _wire_export_use_case(services, window.prompt_overwrite)
 
@@ -177,7 +155,7 @@ def main() -> int:
         _wipe_bw_data_folder(services.bw_data_dir)
 
         window.show()
-        window.trigger_startup_update_check()
+        window.start_updater()
 
         try:
             return app.exec()

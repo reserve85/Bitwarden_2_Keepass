@@ -65,7 +65,7 @@ Key properties - the full, honest scoping lives in [`SECURITY.md`](SECURITY.md):
 - The `bw` CLI is isolated in an app-owned data folder (`BITWARDENCLI_APPDATA_DIR`), wiped at startup and shutdown - your regular `bw` config and session state are never touched.
 - Fresh session per export: login, then `lock` + `logout` in a `finally` path.
 - Logging is an in-memory ring buffer with redaction of secrets/tokens - never written to disk.
-- Self-updates: the EXE's sha256 is published in every release body and verified against the downloaded file before applying.
+- Self-updates run automatically (check, install, restart - never during an export; can be turned off in the settings): the EXE's sha256 is published in every release body and verified against the downloaded file before applying.
 - `bw` is resolved to an absolute path once and only that path is executed (never a bare `bw`, never a copy lying in the working directory). A `bw` in Downloads / temp asks for confirmation first. `bw` is deliberately **not** bundled - it receives your master password, so install it from a source you trust.
 - "Wiping" means no extra copies, no persistence, no logging - **not** forensic memory erasure (Python `str`/`bytes` are immutable).
 
